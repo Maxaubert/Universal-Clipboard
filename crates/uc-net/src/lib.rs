@@ -39,7 +39,7 @@ pub mod tls;
 pub use addr::Policy;
 pub use binder::{AddressBinder, OsBinder, SocketBinder, Tie};
 pub use book::LanBook;
-pub use discovery::{Discovery, FakeLan, FakeMdns, MdnsSd, NoDiscovery};
+pub use discovery::{BridgeDiscovery, Discovery, FakeLan, FakeMdns, Found, MdnsSd, NoDiscovery};
 pub use endpoint::{ALPN_PAIR, ALPN_SYNC, Conn, LanEndpoint, Timing};
 pub use ifaces::{ClassifyOptions, Interface, Kind};
 pub use link::{

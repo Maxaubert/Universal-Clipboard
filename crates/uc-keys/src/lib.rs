@@ -325,6 +325,101 @@ impl KeyStore for OsKeyStore {
     }
 }
 
+/// iPhone and iPad: the Keychain, in an access group that the app and its Share Extension
+/// share (plan 3.12), readable after the first unlock, on this device only (never iCloud, never
+/// a backup moved to another phone). `None` on every other OS.
+pub fn open_group_store(group: &str) -> Option<Box<dyn KeyStore>> {
+    #[cfg(target_os = "ios")]
+    {
+        Some(Box::new(ios::GroupKeyStore::new(group)))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = group;
+        None
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use security_framework::access_control::{ProtectionMode, SecAccessControl};
+    use security_framework::passwords::{
+        PasswordOptions, delete_generic_password_options, generic_password,
+        set_generic_password_options,
+    };
+    use zeroize::Zeroizing;
+
+    use super::{KeyError, KeyStore, SERVICE, StoreKind, check_name, check_secret};
+
+    /// `errSecItemNotFound`.
+    const NOT_FOUND: i32 = -25300;
+    /// `errSecInteractionNotAllowed`: before the first unlock after a restart.
+    const LOCKED: i32 = -25308;
+
+    pub struct GroupKeyStore {
+        group: String,
+    }
+
+    impl GroupKeyStore {
+        pub fn new(group: &str) -> Self {
+            Self {
+                group: group.to_string(),
+            }
+        }
+
+        fn query(&self, name: &str) -> Result<PasswordOptions, KeyError> {
+            check_name(name)?;
+            let mut o = PasswordOptions::new_generic_password(SERVICE, name);
+            o.set_access_group(&self.group);
+            o.set_access_synchronized(Some(false));
+            Ok(o)
+        }
+    }
+
+    fn err(e: security_framework::base::Error) -> KeyError {
+        match e.code() {
+            LOCKED => KeyError::Unavailable("locked until the first unlock".into()),
+            c => KeyError::Backend(format!("keychain status {c}")),
+        }
+    }
+
+    impl KeyStore for GroupKeyStore {
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
+            match generic_password(self.query(name)?) {
+                Ok(v) => Ok(Some(Zeroizing::new(v))),
+                Err(e) if e.code() == NOT_FOUND => Ok(None),
+                Err(e) => Err(err(e)),
+            }
+        }
+
+        fn set(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
+            check_secret(secret)?;
+            let mut o = self.query(name)?;
+            let ac = SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                0,
+            )
+            .map_err(err)?;
+            o.set_access_control(ac);
+            // An item made with other attributes: replace it, so the protection is ours.
+            let _ = delete_generic_password_options(self.query(name)?);
+            set_generic_password_options(secret, o).map_err(err)
+        }
+
+        fn delete(&self, name: &str) -> Result<(), KeyError> {
+            match delete_generic_password_options(self.query(name)?) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == NOT_FOUND => Ok(()),
+                Err(e) => Err(err(e)),
+            }
+        }
+
+        fn kind(&self) -> StoreKind {
+            StoreKind::Os
+        }
+    }
+}
+
 /// Picks the store for this run.
 ///
 /// - `UCLIP_TEST_KEYSTORE=file` (only together with a non-empty profile): a [`FileKeyStore`] in

@@ -99,12 +99,40 @@ fn engine_config(profile: &Profile, rec: DeviceRecord, embedded: bool) -> Config
 /// inside the app, calls come in through [`crate::embed::Embedded`] instead of the IPC
 /// socket, the role is pull-only, and the clipboard is a memory one that the app fills and
 /// reads. No start at login, tray, self-update or file copies.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Embed {
     /// Protocol 4.7 device type: 4 iPhone, 5 iPad.
     pub device_type: u8,
     /// The OS device name, used until the user renames this device.
     pub name: String,
+    /// Discovery fed by the app (`uc_net::BridgeDiscovery`, Bonjour through `NWBrowser`).
+    /// `None`: the desktop's mDNS (host tests).
+    pub discovery: Option<Arc<dyn uc_net::Discovery>>,
+    /// The Keychain access group shared by the app and its Share Extension (iOS). `None`:
+    /// the store `uc_keys::open_store` picks.
+    pub keychain_group: Option<String>,
+}
+
+impl Embed {
+    /// An embedded core with the desktop's discovery and key store (tests).
+    pub fn new(device_type: u8, name: &str) -> Embed {
+        Embed {
+            device_type,
+            name: name.to_string(),
+            discovery: None,
+            keychain_group: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Embed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Embed")
+            .field("device_type", &self.device_type)
+            .field("bridge_discovery", &self.discovery.is_some())
+            .field("keychain_group", &self.keychain_group)
+            .finish_non_exhaustive()
+    }
 }
 
 fn kind_of_type(t: u8) -> DeviceKind {
@@ -387,12 +415,18 @@ impl Core {
     ) -> Result<Core, StartError> {
         let profile_for_update = profile.clone();
         // A test switch set in code (in-process tests) also picks the file key store.
-        let store: Box<dyn KeyStore> =
-            if profile.test_env("UCLIP_TEST_KEYSTORE").as_deref() == Some("file") {
-                Box::new(uc_keys::FileKeyStore::new(dir.join("keys")))
-            } else {
-                uc_keys::open_store(profile.keystore_name(), &dir)
-            };
+        let store: Box<dyn KeyStore> = if let Some(st) = embed
+            .as_ref()
+            .and_then(|e| e.keychain_group.as_deref())
+            .filter(|_| profile.test_env("UCLIP_TEST_KEYSTORE").is_none())
+            .and_then(uc_keys::open_group_store)
+        {
+            st
+        } else if profile.test_env("UCLIP_TEST_KEYSTORE").as_deref() == Some("file") {
+            Box::new(uc_keys::FileKeyStore::new(dir.join("keys")))
+        } else {
+            uc_keys::open_store(profile.keystore_name(), &dir)
+        };
         let key = DeviceKey::load_or_create(&*store)
             .map_err(|e| StartError(format!("key store: {e}")))?;
         let (state, mut state_damaged) = StateFile::load_checked(&dir);
@@ -751,6 +785,11 @@ impl Core {
             disc = Arc::new(uc_net::NoDiscovery);
             binder = Arc::new(uc_net::AddressBinder);
             self.disc = None;
+        } else if let Some(d) = self.embed.as_ref().and_then(|e| e.discovery.clone()) {
+            // The phone app browses with the OS and feeds what it finds.
+            disc = d.clone();
+            self.disc = Some(d);
+            binder = Arc::new(uc_net::OsBinder);
         } else {
             let d: Arc<dyn uc_net::Discovery> = match uc_net::MdnsSd::new() {
                 Ok(m) => Arc::new(m),
@@ -1957,6 +1996,8 @@ impl Core {
         if parts.is_empty() {
             return Err(IpcError::new("bad-params", "Give text or png."));
         }
+        // iOS builds have only the memory backend.
+        #[allow(irrefutable_let_patterns)]
         let Backend::Fake(f) = &mut self.clip else {
             return Err(IpcError::new("clipboard", "Not an embedded clipboard."));
         };
@@ -1983,6 +2024,8 @@ impl Core {
     /// `clip.get`: what the core put on its clipboard, for the app to write to the system
     /// pasteboard. `seq` rises with every write, so the app writes each clip once.
     fn clip_get(&self) -> Value {
+        // iOS builds have only the memory backend.
+        #[allow(irrefutable_let_patterns)]
         let Backend::Fake(f) = &self.clip else {
             return json!({});
         };
