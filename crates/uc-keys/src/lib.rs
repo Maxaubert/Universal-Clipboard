@@ -350,7 +350,12 @@ mod ios {
     };
     use zeroize::Zeroizing;
 
-    use super::{KeyError, KeyStore, SERVICE, StoreKind, check_name, check_secret};
+    use super::{KeyError, KeyStore, StoreKind, check_name, check_secret};
+
+    /// Its own service name: every item under it is made by this store, with this
+    /// protection, so an update never keeps a weaker one. (The desktop `keyring` store uses
+    /// `SERVICE`; on iOS it could make items that move with a backup.)
+    const IOS_SERVICE: &str = "UniversalClipboard.ios";
 
     /// `errSecItemNotFound`.
     const NOT_FOUND: i32 = -25300;
@@ -370,7 +375,7 @@ mod ios {
 
         fn query(&self, name: &str) -> Result<PasswordOptions, KeyError> {
             check_name(name)?;
-            let mut o = PasswordOptions::new_generic_password(SERVICE, name);
+            let mut o = PasswordOptions::new_generic_password(IOS_SERVICE, name);
             if let Some(g) = &self.group {
                 o.set_access_group(g);
             }
@@ -405,8 +410,8 @@ mod ios {
             .map_err(err)?;
             o.set_access_control(ac);
             // Add, or update the data of the item that is there (one call each way, so an old
-            // value is never gone before the new one is stored). Every item is made here,
-            // with this protection.
+            // value is never gone before the new one is stored). Only this store makes items
+            // under `IOS_SERVICE`, always with this protection.
             set_generic_password_options(secret, o).map_err(err)
         }
 
