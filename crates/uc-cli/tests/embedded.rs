@@ -144,6 +144,32 @@ fn phone_pairs_by_code_and_copies_both_ways() {
         desk.call("debug.clipboard", json!({}))["png"].is_string()
     });
 
+    // Desktop-only settings are refused on the phone.
+    let e = p.core.call(
+        "settings.set",
+        json!({"key": "start-at-login", "value": "on"}),
+    );
+    assert_eq!(e.unwrap_err().code, "not-here");
+    // Subscribing twice gives each event once.
+    p.core.call("subscribe", json!({})).unwrap();
+    p.core.call("subscribe", json!({})).unwrap();
+    while p.core.try_event().is_some() {}
+    p.core
+        .call(
+            "settings.set",
+            json!({"key": "device-name", "value": "Renamed iPhone"}),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut names = Vec::new();
+    while let Some(ev) = p.core.try_event() {
+        names.push(ev.event);
+    }
+    assert!(!names.is_empty(), "no event after a rename");
+    let mut dedup = names.clone();
+    dedup.dedup();
+    assert_eq!(names, dedup, "an event came twice: {names:?}");
+
     // The embedded calls are refused on the desktop.
     let e = desk.try_call("clip.get", json!({}));
     assert!(e.is_err(), "desktop must refuse embedded calls: {e:?}");

@@ -387,16 +387,12 @@ impl Core {
     ) -> Result<Core, StartError> {
         let profile_for_update = profile.clone();
         // A test switch set in code (in-process tests) also picks the file key store.
-        let store: Box<dyn KeyStore> = if profile
-            .test_vars
-            .get("UCLIP_TEST_KEYSTORE")
-            .map(String::as_str)
-            == Some("file")
-        {
-            Box::new(uc_keys::FileKeyStore::new(dir.join("keys")))
-        } else {
-            uc_keys::open_store(profile.keystore_name(), &dir)
-        };
+        let store: Box<dyn KeyStore> =
+            if profile.test_env("UCLIP_TEST_KEYSTORE").as_deref() == Some("file") {
+                Box::new(uc_keys::FileKeyStore::new(dir.join("keys")))
+            } else {
+                uc_keys::open_store(profile.keystore_name(), &dir)
+            };
         let key = DeviceKey::load_or_create(&*store)
             .map_err(|e| StartError(format!("key store: {e}")))?;
         let (state, mut state_damaged) = StateFile::load_checked(&dir);
@@ -1809,7 +1805,10 @@ impl Core {
         let fails_before = self.save_failures;
         let r = match call {
             "subscribe" => {
-                self.subscribers.push(events);
+                // The embedded core passes the same channel on every call: keep it once.
+                if !self.subscribers.iter().any(|s| s.same_channel(&events)) {
+                    self.subscribers.push(events);
+                }
                 Ok(json!({"subscribed": true}))
             }
             "version" => Ok(json!({"version": self.version})),
@@ -2150,6 +2149,12 @@ impl Core {
     fn settings_set(&mut self, p: &Value) -> Result<Value, IpcError> {
         let key = p.get("key").and_then(Value::as_str).unwrap_or_default();
         let value = p.get("value").and_then(Value::as_str).unwrap_or_default();
+        if self.embed.is_some() && matches!(key, "start-at-login" | "tray-icon") {
+            return Err(IpcError::new(
+                "not-here",
+                "This setting is not on phones and tablets.",
+            ));
+        }
         if key == "device-name" {
             if self.graph.is_some() {
                 let me = self.me();

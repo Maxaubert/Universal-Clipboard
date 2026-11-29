@@ -184,6 +184,10 @@ Plan: `docs/plan/2026-11-28-ios-ipad.md` (section 2, note of 2026-11-29). Spike:
 - Calls only an embedded core answers (`ipc::EMBED_CALLS`; desktops refuse them):
   - `clip.set {text?, png? (base64)}`: the app read the pasteboard. It becomes the latest copy at
     once (no settle time). The reply has `sent_to`, `no_member_online` and `skipped`.
+    **The app decides what is new**: the core has no memory of the pasteboard across a cold
+    start (iOS ends apps often), so it stamps every `clip.set` as a new copy. The app calls it
+    only when `UIPasteboard.changeCount` differs from the count after its own last write (kept
+    on disk). Else a cold open would send an old clip back to the group as the newest.
   - `clip.get`: what the core holds for the pasteboard (`seq`, `text`, `png`). `seq` rises with
     each write, so the app writes each clip once.
   - `sync.fetch`: the app opened. `outcome` is `applied`, `requested` (it arrives soon, see
