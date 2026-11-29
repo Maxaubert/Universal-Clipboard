@@ -29,6 +29,12 @@ pub struct Profile {
     pub name: String,
     /// Test profiles: the state folder (`UCLIP_STATE_DIR`), read once.
     pub dir_override: Option<PathBuf>,
+    /// The real app inside the phone (`crate::embed`): `dir_override` is the state folder
+    /// in the app's container, and there are no test switches.
+    pub embedded: bool,
+    /// Test switches set in code (tests that run a core in their own process), read before
+    /// the environment. Test profiles only.
+    pub test_vars: std::collections::BTreeMap<String, String>,
 }
 
 /// A bad profile name.
@@ -52,6 +58,8 @@ impl Profile {
             Ok(Profile {
                 name: name.to_string(),
                 dir_override: None,
+                embedded: false,
+                test_vars: Default::default(),
             })
         } else {
             Err(BadProfile)
@@ -75,6 +83,17 @@ impl Profile {
         Ok(p)
     }
 
+    /// The real app on a phone: the state folder is `dir` (in the App Group container, so
+    /// the app and its Share Extension share it). Not a test profile.
+    pub fn embedded(dir: PathBuf) -> Profile {
+        Profile {
+            name: String::new(),
+            dir_override: Some(dir),
+            embedded: true,
+            test_vars: Default::default(),
+        }
+    }
+
     /// True for every profile except the real app.
     pub fn is_test(&self) -> bool {
         !self.name.is_empty()
@@ -84,6 +103,9 @@ impl Profile {
     pub fn test_env(&self, var: &str) -> Option<String> {
         if !self.is_test() {
             return None;
+        }
+        if let Some(v) = self.test_vars.get(var) {
+            return Some(v.clone()).filter(|v| !v.is_empty());
         }
         std::env::var(var).ok().filter(|v| !v.is_empty())
     }
@@ -103,7 +125,11 @@ impl Profile {
 
     /// The state folder (plan 3.12).
     pub fn state_dir(&self) -> PathBuf {
-        if let Some(d) = self.dir_override.as_ref().filter(|_| self.is_test()) {
+        if let Some(d) = self
+            .dir_override
+            .as_ref()
+            .filter(|_| self.is_test() || self.embedded)
+        {
             return d.clone();
         }
         let home = || {
@@ -135,7 +161,11 @@ impl Profile {
     /// Linux `$XDG_CACHE_HOME/Universal Clipboard` (`/tmp` is often in RAM). Profiles add
     /// `-<name>`; test profiles with their own state folder use `<state folder>/files`.
     pub fn files_dir(&self) -> PathBuf {
-        if let Some(d) = self.dir_override.as_ref().filter(|_| self.is_test()) {
+        if let Some(d) = self
+            .dir_override
+            .as_ref()
+            .filter(|_| self.is_test() || self.embedded)
+        {
             return d.join("files");
         }
         let name = format!("Universal Clipboard{}", self.suffix());

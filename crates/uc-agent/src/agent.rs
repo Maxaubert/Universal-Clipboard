@@ -84,13 +84,27 @@ pub fn own_device_type() -> u8 {
 }
 
 /// The engine settings for this device. Test profiles with `UCLIP_TEST_NO_FILES=1` send no
-/// feature bits, so they act as a 0.1.x peer that cannot receive files.
-fn engine_config(profile: &Profile, rec: DeviceRecord) -> Config {
-    let mut cfg = Config::new(rec, Role::Full);
-    if profile.test_env("UCLIP_TEST_NO_FILES").as_deref() == Some("1") {
+/// feature bits, so they act as a 0.1.x peer that cannot receive files. An embedded core
+/// (iPhone, iPad) is a pull-only client and takes no file copies either.
+fn engine_config(profile: &Profile, rec: DeviceRecord, embedded: bool) -> Config {
+    let role = if embedded { Role::PullOnly } else { Role::Full };
+    let mut cfg = Config::new(rec, role);
+    if embedded || profile.test_env("UCLIP_TEST_NO_FILES").as_deref() == Some("1") {
         cfg.features = 0;
     }
     cfg
+}
+
+/// The embedded mode (iPhone and iPad, `docs/plan/2026-11-28-ios-ipad.md`): the core runs
+/// inside the app, calls come in through [`crate::embed::Embedded`] instead of the IPC
+/// socket, the role is pull-only, and the clipboard is a memory one that the app fills and
+/// reads. No start at login, tray, self-update or file copies.
+#[derive(Clone, Debug)]
+pub struct Embed {
+    /// Protocol 4.7 device type: 4 iPhone, 5 iPad.
+    pub device_type: u8,
+    /// The OS device name, used until the user renames this device.
+    pub name: String,
 }
 
 fn kind_of_type(t: u8) -> DeviceKind {
@@ -181,7 +195,7 @@ impl Pending {
 }
 
 /// Inputs from other threads.
-enum Wake {
+pub(crate) enum Wake {
     ClipChanged,
     /// The clipboard watcher ended. Only an error while the agent still runs (at a normal
     /// quit the watcher ends too, after the main loop has stopped reading).
@@ -227,6 +241,8 @@ impl pairing::Finder for Finder {
 /// The agent core.
 pub struct Core {
     profile: Profile,
+    /// `Some` when the core runs inside the phone app.
+    embed: Option<Embed>,
     dir: PathBuf,
     store: Box<dyn KeyStore>,
     key: DeviceKey,
@@ -347,7 +363,7 @@ pub fn run(profile: Profile) -> Result<(), StartError> {
         tokio::spawn(listener.run(tx));
         let (pair_tx, pair_rx) = mpsc::unbounded_channel();
         let (wake_tx, wake_rx) = mpsc::unbounded_channel();
-        let mut core = Core::new(profile, dir.clone(), pair_tx, wake_tx)?;
+        let mut core = Core::new(profile, dir.clone(), pair_tx, wake_tx, None)?;
         core.main(rx, pair_rx, wake_rx).await;
         Ok(())
     });
@@ -362,14 +378,21 @@ pub fn run(profile: Profile) -> Result<(), StartError> {
 }
 
 impl Core {
-    fn new(
+    pub(crate) fn new(
         profile: Profile,
         dir: PathBuf,
         pair_tx: mpsc::UnboundedSender<PairMsg>,
         wake_tx: mpsc::UnboundedSender<Wake>,
+        embed: Option<Embed>,
     ) -> Result<Core, StartError> {
         let profile_for_update = profile.clone();
-        let store = uc_keys::open_store(profile.keystore_name(), &dir);
+        // A test switch set in code (in-process tests) also picks the file key store.
+        let store: Box<dyn KeyStore> =
+            if profile.test_env("UCLIP_TEST_KEYSTORE").as_deref() == Some("file") {
+                Box::new(uc_keys::FileKeyStore::new(dir.join("keys")))
+            } else {
+                uc_keys::open_store(profile.keystore_name(), &dir)
+            };
         let key = DeviceKey::load_or_create(&*store)
             .map_err(|e| StartError(format!("key store: {e}")))?;
         let (state, mut state_damaged) = StateFile::load_checked(&dir);
@@ -388,7 +411,16 @@ impl Core {
         }
         let secret = load_secret(&*store, SECRET_NAME);
         let prev_secret = load_secret(&*store, PREV_SECRET_NAME);
-        let (clip, changes, clip_error) = match Backend::open(&profile) {
+        let opened = if embed.is_some() {
+            // The app reads and writes the system pasteboard itself.
+            Ok((
+                Backend::Fake(uc_clip::FakeClipboard::new()),
+                Changes::Manual,
+            ))
+        } else {
+            Backend::open(&profile)
+        };
+        let (clip, changes, clip_error) = match opened {
             Ok((b, c)) => (b, c, None),
             Err(e) => {
                 tracing::warn!(error = %e.0, "no clipboard");
@@ -437,9 +469,13 @@ impl Core {
         let rec = DeviceRecord {
             id: DeviceId(key.public()),
             name: String::new(),
-            kind: kind_of_type(own_device_type()),
+            kind: kind_of_type(
+                embed
+                    .as_ref()
+                    .map_or_else(own_device_type, |e| e.device_type),
+            ),
         };
-        let engine = Engine::new(engine_config(&profile, rec));
+        let engine = Engine::new(engine_config(&profile, rec, embed.is_some()));
         let port = if state.port != 0 {
             state.port
         } else {
@@ -451,8 +487,10 @@ impl Core {
             .test_env("UCLIP_TEST_SEND_RATE")
             .and_then(|v| v.parse().ok());
         files.serve_refused = profile.test_env("UCLIP_TEST_SERVE_REFUSED").as_deref() == Some("1");
+        let embedded = embed.is_some();
         let mut core = Core {
             profile,
+            embed,
             dir,
             store,
             key,
@@ -502,6 +540,7 @@ impl Core {
             save_failures: 0,
             state_damaged,
             updater: crate::update::UpdateCfg::from_profile(&profile_for_update)
+                .filter(|_| !embedded)
                 .map(|c| crate::update::Updater::new(c, profile_for_update.clone())),
             version: crate::update::current_version(&profile_for_update),
             files,
@@ -518,7 +557,7 @@ impl Core {
             core.on_engine(evs);
         }
         core.start_net();
-        if core.state.settings.tray_icon {
+        if core.state.settings.tray_icon && core.embed.is_none() {
             core.start_tray();
         }
         Ok(core)
@@ -533,6 +572,13 @@ impl Core {
 
     // ------------------------------------------------------------ setup helpers
 
+    /// Protocol 4.7 device type of this device.
+    fn dev_type(&self) -> u8 {
+        self.embed
+            .as_ref()
+            .map_or_else(own_device_type, |e| e.device_type)
+    }
+
     fn me(&self) -> DeviceId {
         DeviceId(self.key.public())
     }
@@ -543,6 +589,7 @@ impl Core {
             .and_then(|g| g.device_name(&self.key.public()))
             .map(|(_, n)| n)
             .or_else(|| self.state.device_name.clone())
+            .or_else(|| self.embed.as_ref().and_then(|e| clean_name(&e.name)))
             .unwrap_or_else(default_name)
     }
 
@@ -558,11 +605,11 @@ impl Core {
         let rec = DeviceRecord {
             id: self.me(),
             name: self.own_name(),
-            kind: kind_of_type(own_device_type()),
+            kind: kind_of_type(self.dev_type()),
         };
         let paused = self.engine.is_paused();
         self.files_reset();
-        self.engine = Engine::new(engine_config(&self.profile, rec));
+        self.engine = Engine::new(engine_config(&self.profile, rec, self.embed.is_some()));
         // A fresh engine has no transfers to cancel.
         let _ = self.engine.set_paused(paused);
         self.apply_settings();
@@ -573,7 +620,7 @@ impl Core {
         let rec = DeviceRecord {
             id: self.me(),
             name: self.own_name(),
-            kind: kind_of_type(own_device_type()),
+            kind: kind_of_type(self.dev_type()),
         };
         self.engine.set_device(rec);
         if let Some(g) = &self.graph {
@@ -604,7 +651,7 @@ impl Core {
     /// user turned it off, or a setup from before this decision answered it, it is left alone.
     /// A failed try (for example a Mac app still on the disk image) is tried again next start.
     fn default_autostart(&mut self) {
-        if self.state.autostart_default_done {
+        if self.state.autostart_default_done || self.embed.is_some() {
             return;
         }
         if self.state.setup_done
@@ -826,7 +873,7 @@ impl Core {
 
     // ------------------------------------------------------------ main loop
 
-    async fn main(
+    pub(crate) async fn main(
         &mut self,
         mut ipc_rx: mpsc::Receiver<Incoming>,
         mut pair_rx: mpsc::UnboundedReceiver<PairMsg>,
@@ -1170,9 +1217,13 @@ impl Core {
             device: DeviceRecord {
                 id: self.me(),
                 name: self.own_name(),
-                kind: kind_of_type(own_device_type()),
+                kind: kind_of_type(self.dev_type()),
             },
-            role: Role::Full,
+            role: if self.embed.is_some() {
+                Role::PullOnly
+            } else {
+                Role::Full
+            },
             chain_heads: g.heads(),
             epoch: u64::from(epoch),
             wall_ms: now_ms(),
@@ -1739,6 +1790,7 @@ impl Core {
         if !ipc::CALLS.contains(&call)
             && !ipc::SERVICE_CALLS.contains(&call)
             && !(self.profile.is_test() && ipc::DEBUG_CALLS.contains(&call))
+            && !(self.embed.is_some() && ipc::EMBED_CALLS.contains(&call))
         {
             let _ = reply.send(Reply::from_result(
                 id,
@@ -1753,7 +1805,10 @@ impl Core {
         let fails_before = self.save_failures;
         let r = match call {
             "subscribe" => {
-                self.subscribers.push(events);
+                // The embedded core passes the same channel on every call: keep it once.
+                if !self.subscribers.iter().any(|s| s.same_channel(&events)) {
+                    self.subscribers.push(events);
+                }
                 Ok(json!({"subscribed": true}))
             }
             "version" => Ok(json!({"version": self.version})),
@@ -1812,6 +1867,9 @@ impl Core {
                 self.emit("update", v.clone());
                 Ok(v)
             }
+            "clip.set" => self.clip_set(&p),
+            "clip.get" => Ok(self.clip_get()),
+            "sync.fetch" => Ok(self.sync_fetch()),
             "debug.copy" => {
                 let t = p.get("text").and_then(Value::as_str).unwrap_or_default();
                 match self.clip.debug_copy(t) {
@@ -1878,6 +1936,77 @@ impl Core {
             r
         };
         pending.answer(r);
+    }
+
+    // ------------------------------------------------------------ embedded (phone app)
+
+    /// `clip.set`: the app read the system pasteboard (on open, or in the Share Extension)
+    /// and hands its text and PNG over. It becomes the latest copy at once (no settle time:
+    /// the app already read it). Embedded only.
+    fn clip_set(&mut self, p: &Value) -> Result<Value, IpcError> {
+        let mut parts = Vec::new();
+        if let Some(t) = p.get("text").and_then(Value::as_str) {
+            parts.push((uc_clip::Format::TextPlain, t.as_bytes().to_vec()));
+        }
+        if let Some(b) = p.get("png").and_then(Value::as_str) {
+            let png = data_encoding::BASE64
+                .decode(b.as_bytes())
+                .map_err(|_| IpcError::new("bad-params", "The image is not base64."))?;
+            parts.push((uc_clip::Format::ImagePng, png));
+        }
+        if parts.is_empty() {
+            return Err(IpcError::new("bad-params", "Give text or png."));
+        }
+        let Backend::Fake(f) = &mut self.clip else {
+            return Err(IpcError::new("clipboard", "Not an embedded clipboard."));
+        };
+        let seq = f.copy(parts);
+        let evs = self.engine.on_local_change(&mut self.clip, now_ms());
+        let no_member = evs.iter().any(|e| matches!(e, EngineEvent::NoMemberOnline));
+        let sent_to = evs
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::Sent { peers, .. } => Some(*peers),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let skipped = evs.iter().find_map(|e| match e {
+            EngineEvent::Skipped(r) => Some(format!("{r:?}")),
+            _ => None,
+        });
+        self.on_engine(evs);
+        Ok(
+            json!({"seq": seq, "sent_to": sent_to, "no_member_online": no_member, "skipped": skipped}),
+        )
+    }
+
+    /// `clip.get`: what the core put on its clipboard, for the app to write to the system
+    /// pasteboard. `seq` rises with every write, so the app writes each clip once.
+    fn clip_get(&self) -> Value {
+        let Backend::Fake(f) = &self.clip else {
+            return json!({});
+        };
+        json!({
+            "seq": f.write_count(),
+            "text": f.text(),
+            "png": f
+                .part(uc_clip::Format::ImagePng)
+                .map(|b| data_encoding::BASE64.encode(b)),
+        })
+    }
+
+    /// `sync.fetch`: the app opened; take the group's newest clip (plan 2.6).
+    fn sync_fetch(&mut self) -> Value {
+        let (outcome, evs) = self.engine.fetch(&mut self.clip, now_ms());
+        self.on_engine(evs);
+        let o = match outcome {
+            uc_core::sync::FetchOutcome::NoMemberOnline => "no-member-online",
+            uc_core::sync::FetchOutcome::Requested { .. } => "requested",
+            uc_core::sync::FetchOutcome::Applied(_) => "applied",
+            uc_core::sync::FetchOutcome::AlreadyCurrent => "already-current",
+            uc_core::sync::FetchOutcome::NothingHeld => "nothing-held",
+        };
+        json!({"outcome": o})
     }
 
     fn find_device(&self, p: &Value) -> Result<DeviceId, IpcError> {
@@ -2020,6 +2149,12 @@ impl Core {
     fn settings_set(&mut self, p: &Value) -> Result<Value, IpcError> {
         let key = p.get("key").and_then(Value::as_str).unwrap_or_default();
         let value = p.get("value").and_then(Value::as_str).unwrap_or_default();
+        if self.embed.is_some() && matches!(key, "start-at-login" | "tray-icon") {
+            return Err(IpcError::new(
+                "not-here",
+                "This setting is not on phones and tablets.",
+            ));
+        }
         if key == "device-name" {
             if self.graph.is_some() {
                 let me = self.me();
@@ -2064,7 +2199,7 @@ impl Core {
         if self.graph.is_none() {
             let (g, s) = Graph::create(
                 &self.key,
-                own_device_type(),
+                self.dev_type(),
                 &self.own_name(),
                 now_s(),
                 &mut OsRng,
@@ -2127,11 +2262,27 @@ impl Core {
         if self.joining.is_some() {
             return Err(IpcError::new("busy", "A pairing is already running."));
         }
-        let code = p
-            .get("code")
-            .and_then(Value::as_str)
-            .and_then(pairing::parse_code)
-            .ok_or_else(|| IpcError::new("bad-code", "Type the 6 digits of the code."))?;
+        // QR mode: only the phone app's in-app scanner hands a QR text over (protocol 4.3);
+        // desktops type the code.
+        let qr = match p.get("qr").and_then(Value::as_str) {
+            Some(t) if self.embed.is_some() || self.profile.is_test() => {
+                Some(uc_pair::qr::QrPayload::parse(t).map_err(|_| {
+                    IpcError::new("bad-qr", "This QR code is not from Universal Clipboard.")
+                })?)
+            }
+            Some(_) => {
+                return Err(IpcError::new("bad-code", "Type the 6 digits of the code."));
+            }
+            None => None,
+        };
+        let code = match &qr {
+            Some(q) => uc_pair::pake::PairSecret::Qr(q.qr_secret),
+            None => p
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(pairing::parse_code)
+                .ok_or_else(|| IpcError::new("bad-code", "Type the 6 digits of the code."))?,
+        };
         let leave = p
             .get("leave_other")
             .and_then(Value::as_bool)
@@ -2154,11 +2305,11 @@ impl Core {
         if self.no_lan() {
             return Err(IpcError::new("no-lan", NO_LAN_TEXT));
         }
-        let record = uc_pair::frame::DeviceRecord::new(own_device_type(), &self.own_name())
+        let record = uc_pair::frame::DeviceRecord::new(self.dev_type(), &self.own_name())
             .ok_or_else(|| IpcError::new("bad-name", "This device's name is not valid."))?;
         // Test profiles only: where to look (no mDNS on loopback). The CLI passes
         // `UCLIP_TEST_PAIR_ADDRS` from its own environment.
-        let fixed: Vec<SocketAddr> = if self.profile.is_test() {
+        let mut fixed: Vec<SocketAddr> = if self.profile.is_test() {
             p.get("test_addrs")
                 .and_then(Value::as_str)
                 .map(|s| s.split(',').filter_map(|a| a.trim().parse().ok()).collect())
@@ -2166,6 +2317,15 @@ impl Core {
         } else {
             Vec::new()
         };
+        // The QR's own addresses, under the same LAN rule as every other dial target.
+        if let Some(q) = &qr {
+            fixed.extend(
+                q.addrs
+                    .iter()
+                    .map(|ip| SocketAddr::new(*ip, q.port))
+                    .filter(|a| uc_net::addr::allowed_any(*a, &self.ifaces, &self.policy)),
+            );
+        }
         let finder = Finder {
             fixed,
             disc: self.disc.clone(),
@@ -2176,6 +2336,7 @@ impl Core {
             net.handle(),
             Box::new(finder),
             code,
+            qr.as_ref().map(|q| q.inviter_key),
             self.key.public(),
             record,
             self.pair_tx.clone(),
@@ -2542,7 +2703,7 @@ impl Core {
             return json!([{
                 "id": hex(&self.key.public()),
                 "name": self.own_name(),
-                "os": type_name(own_device_type()),
+                "os": type_name(self.dev_type()),
                 "this": true,
                 "state": "This device",
             }]);

@@ -137,6 +137,7 @@ async fn join_one(
     net: NetHandle,
     addr: SocketAddr,
     secret: PairSecret,
+    expected: Option<[u8; 32]>,
     own: [u8; 32],
     record: uc_pair::frame::DeviceRecord,
     tx: mpsc::UnboundedSender<PairMsg>,
@@ -147,8 +148,20 @@ async fn join_one(
         .await
         .map_err(|_| JoinError::Aborted(AbortReason::Other))?;
     let t = transport(&conn).ok_or(JoinError::BadMessage)?;
-    let (mut run, hello) =
-        JoinerRun::start(&secret, Mode::Code, own, &t, None, record, rand_core::OsRng)?;
+    let mode = if expected.is_some() {
+        Mode::Qr
+    } else {
+        Mode::Code
+    };
+    let (mut run, hello) = JoinerRun::start(
+        &secret,
+        mode,
+        own,
+        &t,
+        expected.as_ref(),
+        record,
+        rand_core::OsRng,
+    )?;
     let (mut send, mut recv) = tokio::time::timeout(step, conn.conn.open_bi())
         .await
         .map_err(|_| JoinError::Aborted(AbortReason::Other))?
@@ -206,11 +219,14 @@ pub trait Finder: Send + 'static {
 
 /// The joiner (protocol 4.4, "Code mode, finding the inviter"): run the flow with each
 /// inviter found, at most 8 at the same time and 32 in total, for at most 20 seconds. The
-/// first run with a correct `conf_a` wins.
+/// first run with a correct `conf_a` wins. QR mode (protocol 4.3, phones only): `expected`
+/// is the inviter key from the QR code, and the finder gives the QR's addresses.
+#[allow(clippy::too_many_arguments)]
 pub async fn join(
     net: NetHandle,
     mut finder: Box<dyn Finder>,
     code: PairSecret,
+    expected: Option<[u8; 32]>,
     own: [u8; 32],
     record: uc_pair::frame::DeviceRecord,
     tx: mpsc::UnboundedSender<PairMsg>,
@@ -234,6 +250,7 @@ pub async fn join(
                 net.clone(),
                 a,
                 code.clone(),
+                expected,
                 own,
                 record.clone(),
                 tx.clone(),

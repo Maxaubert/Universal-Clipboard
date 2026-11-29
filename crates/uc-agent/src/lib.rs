@@ -4,6 +4,7 @@
 //! | Module | What |
 //! |---|---|
 //! | [`agent`] | the core: engine, network, pairing, membership, key store, clipboard |
+//! | [`embed`] | the core inside the phone app (iPhone, iPad): calls through a channel |
 //! | [`ipc`] | JSON-lines IPC: named pipe (Windows) or Unix socket, hardened (3.2) |
 //! | [`profile`] | `UCLIP_PROFILE`, state folder, IPC name, port, test switches |
 //! | [`state`] | `state.json` (never content, never keys) |
@@ -21,6 +22,7 @@
 pub mod agent;
 pub mod autostart;
 pub mod clip;
+pub mod embed;
 pub mod files;
 pub mod firewall;
 pub mod install;
