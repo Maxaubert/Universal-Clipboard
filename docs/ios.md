@@ -39,4 +39,6 @@ Plan: `docs/plan/2026-11-28-ios-ipad.md`. Spike: `docs/spikes/s5-ios.md`. The co
   fake clipboards, file keys. CI job `ios-core` runs it with the iOS clippy and the XCFramework
   build.
 - Not covered yet: the iOS Keychain store needs an app with the keychain-sharing entitlement,
-  so it is tested in the Simulator with the app (PR 4).
+  so it is tested in the Simulator with the app (PR 4). Without a group (unsigned Simulator
+  builds) the same device-only store runs without `kSecAttrAccessGroup`; the core never falls
+  back to `keyring` on iOS, whose items would move with a backup.

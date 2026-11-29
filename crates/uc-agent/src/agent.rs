@@ -415,11 +415,12 @@ impl Core {
     ) -> Result<Core, StartError> {
         let profile_for_update = profile.clone();
         // A test switch set in code (in-process tests) also picks the file key store.
+        // An embedded core on iOS always uses the device-only Keychain store, with the shared
+        // group when there is one.
         let store: Box<dyn KeyStore> = if let Some(st) = embed
             .as_ref()
-            .and_then(|e| e.keychain_group.as_deref())
             .filter(|_| profile.test_env("UCLIP_TEST_KEYSTORE").is_none())
-            .and_then(uc_keys::open_group_store)
+            .and_then(|e| uc_keys::open_group_store(e.keychain_group.as_deref()))
         {
             st
         } else if profile.test_env("UCLIP_TEST_KEYSTORE").as_deref() == Some("file") {

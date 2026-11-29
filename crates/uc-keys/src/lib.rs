@@ -325,10 +325,11 @@ impl KeyStore for OsKeyStore {
     }
 }
 
-/// iPhone and iPad: the Keychain, in an access group that the app and its Share Extension
-/// share (plan 3.12), readable after the first unlock, on this device only (never iCloud, never
-/// a backup moved to another phone). `None` on every other OS.
-pub fn open_group_store(group: &str) -> Option<Box<dyn KeyStore>> {
+/// iPhone and iPad: the Keychain, readable after the first unlock, on this device only (never
+/// iCloud, never a backup moved to another phone). With `group`, in the access group that the
+/// app and its Share Extension share (plan 3.12); without, in the app's own (unsigned
+/// Simulator builds). `None` on every other OS.
+pub fn open_group_store(group: Option<&str>) -> Option<Box<dyn KeyStore>> {
     #[cfg(target_os = "ios")]
     {
         Some(Box::new(ios::GroupKeyStore::new(group)))
@@ -357,20 +358,22 @@ mod ios {
     const LOCKED: i32 = -25308;
 
     pub struct GroupKeyStore {
-        group: String,
+        group: Option<String>,
     }
 
     impl GroupKeyStore {
-        pub fn new(group: &str) -> Self {
+        pub fn new(group: Option<&str>) -> Self {
             Self {
-                group: group.to_string(),
+                group: group.map(str::to_string),
             }
         }
 
         fn query(&self, name: &str) -> Result<PasswordOptions, KeyError> {
             check_name(name)?;
             let mut o = PasswordOptions::new_generic_password(SERVICE, name);
-            o.set_access_group(&self.group);
+            if let Some(g) = &self.group {
+                o.set_access_group(g);
+            }
             o.set_access_synchronized(Some(false));
             Ok(o)
         }
@@ -401,8 +404,9 @@ mod ios {
             )
             .map_err(err)?;
             o.set_access_control(ac);
-            // An item made with other attributes: replace it, so the protection is ours.
-            let _ = delete_generic_password_options(self.query(name)?);
+            // Add, or update the data of the item that is there (one call each way, so an old
+            // value is never gone before the new one is stored). Every item is made here,
+            // with this protection.
             set_generic_password_options(secret, o).map_err(err)
         }
 

@@ -155,7 +155,9 @@ impl UcCore {
         );
     }
 
-    /// Stop the core (links close, state is saved). The object is unusable afterwards.
+    /// Stop the core (links close, state is saved; up to about 3 s). The object is unusable
+    /// afterwards. Call it off the main thread before the last reference goes: dropping a
+    /// running core stops it on the thread that drops it.
     pub fn stop(&self) {
         self.core.stop();
     }

@@ -2,13 +2,20 @@
 # Swift smoke test of the uc-mobile bindings (macOS only, headless): a desktop test agent
 # on loopback pairs with a Swift program that uses the generated bindings, and a copy moves
 # both ways. Fake clipboards and file keys only.
+# The work folder stays in $TMPDIR (macOS clears it); the script deletes nothing.
 set -eu
 cd "$(dirname "$0")/../../.."
 ROOT=$(pwd)
 export PATH="$HOME/.cargo/bin:$PATH"
 T="${CARGO_TARGET_DIR:-$ROOT/target}"
-W=$(mktemp -d "${TMPDIR:-/tmp}/ucsw.XXXX")   # short: the agent's Unix socket path must stay under 104 bytes
-trap 'kill $AG 2>/dev/null || true; rm -rf "$W"' EXIT
+# Short: the agent's Unix socket path must stay under 104 bytes.
+W=$(mktemp -d "${TMPDIR:-/tmp}/ucsw.XXXX")
+AG=""
+PS=""
+stop() {
+  for p in $AG $PS; do kill "$p" 2>/dev/null || true; done
+}
+trap stop EXIT
 cargo build -q -p uc-agent -p uc-cli
 cargo rustc -q -p uc-mobile --lib --crate-type staticlib
 cargo run -q -p uc-mobile --features bindgen --bin uniffi-bindgen -- generate \
@@ -24,6 +31,7 @@ export UCLIP_PROFILE=swm UCLIP_STATE_DIR="$W/m" UCLIP_TEST_KEYSTORE=file \
 AG=$!
 for i in $(seq 1 50); do [ -S "$W/m/agent.sock" ] && break; sleep 0.1; done
 "$T/debug/uc" pair show --json > "$W/pair.json" 2>/dev/null &
+PS=$!
 for i in $(seq 1 50); do [ -s "$W/pair.json" ] && break; sleep 0.1; done
 CODE=$(head -1 "$W/pair.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["code"].replace(" ",""))')
 PORT=$(head -1 "$W/pair.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["port"])')
@@ -34,7 +42,8 @@ IPC="python3 crates/uc-mobile/swift-smoke/ipc.py $W/m/agent.sock"
 for i in $(seq 1 300); do
   $IPC debug.clipboard | grep -q '"from swift"' && break; sleep 0.1
 done
-$IPC debug.copy '{"text":"from the mac"}' >/dev/null
-wait $SW; RC=$?
+$IPC debug.copy '{"text":"from the mac"}' >/dev/null || true
+RC=0
+wait "$SW" || RC=$?
 cat "$W/out.txt"
-exit $RC
+exit "$RC"
