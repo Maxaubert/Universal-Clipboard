@@ -1,0 +1,146 @@
+# Universal Clipboard for iPhone and iPad (docs/plan/2026-11-28-ios-ipad.md, docs/ios.md).
+# Generate the Xcode project with `xcodegen generate` (the .xcodeproj is not committed).
+# Run `sh build-rust.sh` first: it makes UcMobile.xcframework and Generated/uc_mobile.swift.
+name: UniversalClipboard
+options:
+  bundleIdPrefix: com.universalclipboard
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.3.1"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # The Rust library is built for arm64 only (device and Apple-silicon Simulator).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  # The core client, models, Bonjour and pasteboard logic, shared by the app and the extension.
+  # The Rust library is linked once, here.
+  UcKit:
+    type: framework
+    platform: iOS
+    sources:
+      - UcKit
+      - path: Generated/uc_mobile.swift
+    dependencies:
+      - framework: UcMobile.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.universalclipboard.uckit
+        GENERATE_INFOPLIST_FILE: YES
+        OTHER_LDFLAGS: "-lc++ -lresolv -framework Network -framework Security -framework SystemConfiguration"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  UniversalClipboard:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - target: UcKit
+      - target: ShareExtension
+    entitlements:
+      path: App/UniversalClipboard.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.universalclipboard]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.universalclipboard.shared"]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Universal Clipboard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: This lets the app find your computers on this Wi-Fi.
+        NSBonjourServices: [_uclip._udp, _uclip-pair._udp]
+        NSCameraUsageDescription: The camera reads the code on your computer.
+        UCKeychainGroup: $(AppIdentifierPrefix)com.universalclipboard.shared
+        UCAppGroup: group.com.universalclipboard
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.universalclipboard.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources: [ShareExtension]
+    dependencies:
+      - target: UcKit
+        embed: false
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.universalclipboard]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.universalclipboard.shared"]
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Universal Clipboard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSLocalNetworkUsageDescription: This lets the app find your computers on this Wi-Fi.
+        NSBonjourServices: [_uclip._udp, _uclip-pair._udp]
+        UCKeychainGroup: $(AppIdentifierPrefix)com.universalclipboard.shared
+        UCAppGroup: group.com.universalclipboard
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.universalclipboard.ios.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  AppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: UniversalClipboard
+      - target: UcKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.universalclipboard.ios.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/UniversalClipboard.app/UniversalClipboard
+        BUNDLE_LOADER: $(TEST_HOST)
+
+  AppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AppUITests]
+    dependencies:
+      - target: UniversalClipboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.universalclipboard.ios.uitests
+        TEST_TARGET_NAME: UniversalClipboard
+
+schemes:
+  UniversalClipboard:
+    build:
+      targets:
+        UniversalClipboard: all
+    test:
+      targets: [AppTests, AppUITests]

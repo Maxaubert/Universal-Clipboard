@@ -68,6 +68,11 @@ jobs:
       - run: cargo clippy -p uc-mobile -p uc-keys --target aarch64-apple-ios -- -D warnings
       - run: sh apps/ios/build-rust.sh debug
       - run: sh crates/uc-mobile/swift-smoke/run.sh
+      # The app compiles (Simulator, unsigned). The UI and live tests run on the Mac
+      # (apps/ios/run-tests.sh): runner Simulators differ.
+      - run: brew install xcodegen
+      - run: xcodegen generate -q && xcodebuild build -project UniversalClipboard.xcodeproj -scheme UniversalClipboard -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO -quiet
+        working-directory: apps/ios
 
   # Installers on all three OS, unsigned, with install and uninstall tests on the runners.
   package:
