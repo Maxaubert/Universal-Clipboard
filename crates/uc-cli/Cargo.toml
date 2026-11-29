@@ -27,6 +27,7 @@ uc-agent = { version = "0.3.0", path = "../uc-agent" }
 
 [dev-dependencies]
 blake3 = "1.8.7"
+data-encoding = "2"
 tempfile = "3"
 uc-update = { version = "0.3.0", path = "../uc-update" }
 

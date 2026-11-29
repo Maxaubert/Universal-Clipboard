@@ -166,6 +166,36 @@ ZoneId=3
   receiver must get a `FilesCancel`). `UCLIP_TEST_LOOPBACK` may
   also be a LAN address (`10.77.0.n` in the network lab), which counts as a physical /24.
 
+## Embedded core (iPhone and iPad, 2026-11-29)
+
+Plan: `docs/plan/2026-11-28-ios-ipad.md` (section 2, note of 2026-11-29). Spike: `docs/spikes/s5-ios.md`.
+
+- `uc_agent::embed::Embedded::start(profile, Embed { device_type, name })` runs the same `Core`
+  on its own thread inside the app. `call(name, params)` takes the IPC JSON and blocks until the
+  reply. `try_event()` gives events after `subscribe`. There is no socket: an app container path
+  is too long for a Unix socket (104 bytes).
+- `Profile::embedded(dir)`: the real app (no test switches) with its state folder in the App
+  Group container. Tests use `Profile::test` and set switches in `Profile::test_vars`
+  (loopback, fast timers, file key store), because a test runs the core in its own process.
+- What changes with `Embed`: role `PullOnly` in the engine and in the gate `Hello`; device type
+  4 or 5 in pairing, the group and `devices.list`; the OS name until the user renames; feature
+  bits 0, so peers send no file copies; a memory clipboard (`Backend::Fake`); no start at login,
+  tray, or self-update.
+- Calls only an embedded core answers (`ipc::EMBED_CALLS`; desktops refuse them):
+  - `clip.set {text?, png? (base64)}`: the app read the pasteboard. It becomes the latest copy at
+    once (no settle time). The reply has `sent_to`, `no_member_online` and `skipped`.
+  - `clip.get`: what the core holds for the pasteboard (`seq`, `text`, `png`). `seq` rises with
+    each write, so the app writes each clip once.
+  - `sync.fetch`: the app opened. `outcome` is `applied`, `requested` (it arrives soon, see
+    `clip.get`), `already-current`, `nothing-held` or `no-member-online`.
+- `pair.join {qr}`: QR mode (protocol 4.3) for the in-app scanner. The joiner checks the TLS
+  key against the QR's key and dials the QR's addresses under the LAN rule. Desktops (and the
+  CLI) accept only the code.
+- One core per state folder (`agent.lock`): if the app runs it, the Share Extension's start
+  fails with "already running" (PR 5 decides what the extension does then).
+- Tests: `crates/uc-cli/tests/embedded.rs` (code and QR pairing with a desktop agent, copies both
+  ways, an image, "no computer is on", the lock).
+
 ## OS hooks
 
 | | Windows | macOS | Linux |

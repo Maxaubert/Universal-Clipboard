@@ -57,6 +57,9 @@ pub const CALLS: &[&str] = &[
 /// 3.5).
 pub const SERVICE_CALLS: &[&str] = &[];
 
+/// Calls of the embedded core in the phone app (`crate::embed`). Desktops refuse them.
+pub const EMBED_CALLS: &[&str] = &["clip.set", "clip.get", "sync.fetch"];
+
 /// Calls that exist only in test profiles (the real app refuses them).
 pub const DEBUG_CALLS: &[&str] = &[
     "debug.copy",
