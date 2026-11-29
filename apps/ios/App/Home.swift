@@ -147,6 +147,9 @@ struct PasteOffer: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("You copied something new").font(.subheadline.weight(.semibold))
                 Text("Tap Paste to make it your latest copy.").font(.footnote).foregroundStyle(Theme.label2)
+                Button("Not now") { model.dismissPaste() }
+                    .font(.footnote.weight(.semibold)).foregroundStyle(Theme.label)
+                    .frame(minHeight: 32)
             }
             Spacer()
             Group {

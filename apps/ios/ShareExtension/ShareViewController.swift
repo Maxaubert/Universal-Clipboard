@@ -3,6 +3,7 @@
 // "Sending...", then closes. The core runs here only for this moment (one core per state
 // folder: the app stops its core when it goes to the background).
 
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -41,7 +42,23 @@ final class ShareViewController: UIViewController {
             let pad = UIDevice.current.userInterfaceIdiom == .pad
             core = try await RealCore.start(deviceType: pad ? 5 : 4, name: UIDevice.current.name)
         } catch let e as CoreError where e.code == "already-running" {
-            state.phase = .failed("Universal Clipboard is busy. Try again in a moment.")
+            // The app is open and runs the core (for example in Split View): hand it over.
+            do {
+                try Outbox.put(text: text, png: png)
+            } catch {
+                state.phase = .failed("This was not copied.")
+                return
+            }
+            for _ in 0..<30 where Outbox.waiting {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if Outbox.waiting {
+                state.phase = .failed("It is copied when you open Universal Clipboard.")
+            } else {
+                state.phase = .done
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                finish()
+            }
             return
         } catch {
             state.phase = .failed("Universal Clipboard could not start.")
@@ -92,10 +109,14 @@ final class ShareViewController: UIViewController {
         let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
         let providers = items.flatMap { $0.attachments ?? [] }
         for p in providers where p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            if let img = try? await p.loadItem(forTypeIdentifier: UTType.image.identifier) {
-                if let i = img as? UIImage { return (nil, i.pngData()) }
-                if let u = img as? URL, let d = try? Data(contentsOf: u) { return (nil, UIImage(data: d)?.pngData()) }
-                if let d = img as? Data { return (nil, UIImage(data: d)?.pngData()) }
+            // The file or data, never a decoded UIImage: a photo decoded at full size can use
+            // most of the extension's memory limit next to the core.
+            let type = p.hasItemConformingToTypeIdentifier(UTType.png.identifier) ? UTType.png : UTType.image
+            let data: Data? = await withCheckedContinuation { c in
+                _ = p.loadDataRepresentation(for: type) { d, _ in c.resume(returning: d) }
+            }
+            if let d = data, let png = await Task.detached(operation: { ImageData.png(from: d) }).value {
+                return (nil, png)
             }
         }
         for p in providers where p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
@@ -148,5 +169,25 @@ struct ShareCard: View {
             .shadow(color: .black.opacity(0.2), radius: 20, y: 8)
             .accessibilityIdentifier("share.card")
         }
+    }
+}
+
+/// Image bytes to PNG without decoding the whole photo into a UIImage: PNGs pass through, other
+/// formats are drawn at most 4096 px on the long side by ImageIO (the core caps 16,384 px and
+/// 25 MB anyway).
+enum ImageData {
+    static func png(from data: Data) -> Data? {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return data }
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 4096,
+        ]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, img, nil)
+        return CGImageDestinationFinalize(dst) ? out as Data : nil
     }
 }

@@ -12,12 +12,10 @@ struct UniversalClipboardApp: App {
                 .environmentObject(model)
                 .tint(Theme.tint)
                 .onChange(of: scene) { _, s in
-                    Task {
-                        if s == .active { await model.activate() }
-                        if s == .background { await model.deactivate() }
-                    }
+                    if s == .active { model.setActive(true) }
+                    if s == .background { model.setActive(false) }
                 }
-                .task { await model.activate() }
+                .onAppear { model.setActive(true) }
         }
     }
 }
@@ -42,6 +40,19 @@ struct RootView: View {
             case .home:
                 if model.isPad { PadHome() } else { HomeView() }
             }
+            if let e = model.startError, model.phase != .loading {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Text(e).font(.footnote).foregroundStyle(Theme.onDark)
+                        Button("Try again") { model.setActive(true) }
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.onDark)
+                    }
+                    .padding(12)
+                    .background(Capsule().fill(Theme.darkBar))
+                    .padding(.bottom, 12)
+                }
+            }
         }
         .sheet(item: $model.attention) { a in
             AttentionSheet(kind: a)
@@ -59,7 +70,7 @@ struct StartFailed: View {
         VStack(spacing: 16) {
             Text("Universal Clipboard could not start.").font(.title3.weight(.semibold))
             Text(message).font(.subheadline).foregroundStyle(Theme.label2).multilineTextAlignment(.center)
-            Button("Try again") { Task { await model.activate() } }.buttonStyle(PrimaryButton())
+            Button("Try again") { model.setActive(true) }.buttonStyle(PrimaryButton())
         }
         .padding(24)
     }

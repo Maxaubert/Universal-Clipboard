@@ -1,5 +1,6 @@
-// iPad (docs/design/ios/ipad-home.html): Home on the left; Settings or a device's detail on
-// the right. In portrait and in a narrow window the split view folds to the iPhone layout.
+// iPad (docs/design/ios/ipad-home.html): in landscape, Home on the left and Settings or a
+// device's detail on the right. In portrait and in a narrow window, one column with the
+// settings on Home (the T3 portrait mockup).
 
 import SwiftUI
 import UcKit
@@ -11,9 +12,17 @@ struct PadHome: View {
     @State private var adding = false
 
     var body: some View {
-        if size == .compact {
-            HomeView()
-        } else {
+        GeometryReader { g in
+            if size == .compact || g.size.width < g.size.height {
+                HomeView()
+            } else {
+                split
+            }
+        }
+    }
+
+    private var split: some View {
+        Group {
             NavigationSplitView {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {

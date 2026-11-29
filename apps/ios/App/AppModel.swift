@@ -33,13 +33,25 @@ final class AppModel: ObservableObject {
 
     let isPad = UIDevice.current.userInterfaceIdiom == .pad
     private var core: CoreAPI?
-    /// The core's clipboard write counter we last put on the pasteboard (per core run).
-    private var writtenSeq: UInt64 = 0
+    /// Writes each clip the core holds to the pasteboard once.
+    private let writer = HeldWriter()
     private var bonjour: Bonjour?
     private var refresher: Task<Void, Never>?
+    /// Start and stop run one after the other, in the order the scene changed.
+    private var lifecycle: Task<Void, Never>?
+    private var syncing = false
+    private var outboxToken: Int32 = 0
+    /// Local Network: a refusal is shown only if no "allowed" follows soon (the first
+    /// prompt reports a refusal while it is on screen).
+    private var lastAccess: Bonjour.Access = .unknown
     private let pasteboard: Pasteboard
     private let seen: SeenCount
+    #if DEBUG
+    /// Test switches (UI tests, screenshots). Never read in a release build.
     private let args = ProcessInfo.processInfo.arguments
+    #else
+    private let args: [String] = []
+    #endif
 
     init(pasteboard: Pasteboard = SystemPasteboard(), seen: SeenCount = SeenCount(AppEnv.shared)) {
         self.pasteboard = pasteboard
@@ -75,26 +87,54 @@ final class AppModel: ObservableObject {
 
     // MARK: - Life cycle
 
-    /// The app came to the front: start the core, find the computers, sync once.
-    func activate() async {
+    /// The scene came to the front (true) or went to the background (false). Requests run in
+    /// order, each after the one before has finished.
+    func setActive(_ on: Bool) {
+        let previous = lifecycle
+        lifecycle = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if on { await self.activate() } else { await self.deactivate() }
+        }
+    }
+
+    /// Start the core, find the computers, sync once.
+    private func activate() async {
         if core == nil {
-            do {
-                core = try await makeCore()
-            } catch {
-                startError = (error as? CoreError)?.message ?? "\(error)"
+            // The Share Extension may hold the core for a few seconds: try again.
+            var lastError: CoreError?
+            for attempt in 0..<10 {
+                do {
+                    core = try await makeCore()
+                    lastError = nil
+                    break
+                } catch let e as CoreError {
+                    lastError = e
+                    if e.code != "already-running" { break }
+                } catch {
+                    lastError = CoreError(code: "start", message: "\(error)")
+                    break
+                }
+                if attempt < 9 { try? await Task.sleep(nanoseconds: 700_000_000) }
+            }
+            if let e = lastError {
+                startError = e.code == "already-running"
+                    ? "Universal Clipboard is busy. Close the Share sheet and try again."
+                    : e.message
                 return
             }
             startError = nil
-            writtenSeq = 0
+            writer.reset()
             try? await core?.subscribe()
             if let c = core, !(c is DemoCore) {
                 let b = Bonjour(core: c) { access in
-                    Task { @MainActor [weak self] in
-                        if access == .denied { self?.attention = .localNetwork }
-                    }
+                    Task { @MainActor [weak self] in self?.onAccess(access) }
                 }
                 b.start()
                 bonjour = b
+            }
+            if outboxToken == 0 {
+                outboxToken = Outbox.observe { Task { @MainActor [weak self] in await self?.takeOutbox() } }
             }
         }
         await refresh()
@@ -105,7 +145,8 @@ final class AppModel: ObservableObject {
                 phase = setUp ? .home : .onboarding
             }
         }
-        syncLogApp.notice("UCSYNC activate setUp=\(self.setUp) paused=\(self.paused) phase=\(String(describing: self.phase))")
+        syncLogApp.notice("UCSYNC activate setUp=\(self.setUp) paused=\(self.paused)")
+        await takeOutbox()
         if setUp && !paused && phase == .home { await syncNow() }
         if core is DemoCore, args.contains("-pasteOffer") { pasteOffer = true }
         refresher?.cancel()
@@ -117,14 +158,42 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The app went to the background: stop the core, so the extension can run it.
-    func deactivate() async {
+    /// Stop the core, so the extension can run it. iOS gives the app a little time to
+    /// finish (links close, state is saved, the lock file is released) before it suspends.
+    private func deactivate() async {
         refresher?.cancel()
         refresher = nil
         bonjour?.stop()
         bonjour = nil
-        await core?.stop()
+        guard let c = core else { return }
         core = nil
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "stop core")
+        await c.stop()
+        if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
+    }
+
+    private func onAccess(_ a: Bonjour.Access) {
+        lastAccess = a
+        switch a {
+        case .allowed:
+            if attention == .localNetwork { attention = nil }
+        case .denied:
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, self.lastAccess == .denied, self.attention == nil else { return }
+                self.attention = .localNetwork
+            }
+        case .unknown:
+            break
+        }
+    }
+
+    /// A copy the Share Extension left while the app held the core.
+    private func takeOutbox() async {
+        guard let c = core, !(c is DemoCore), let item = Outbox.take() else { return }
+        _ = try? await c.share(text: item.text, png: item.png)
+        if let h = try? await c.held() { writer.skip(to: h.seq) }
+        await refresh()
     }
 
     private func makeCore() async throws -> CoreAPI {
@@ -150,13 +219,10 @@ final class AppModel: ObservableObject {
         }
         if let d = try? await c.devices(), d != devices { devices = d }
         if let st = try? await c.settings(), st != settings { settings = st }
-        // A copy that arrived while the app is open goes to the pasteboard at once.
-        if phase == .home, !(c is DemoCore), let h = try? await c.held(), h.seq > writtenSeq {
-            writtenSeq = h.seq
-            if h.text != nil || h.pngData != nil {
-                pasteboard.write(text: h.text, png: h.pngData)
-                seen.value = pasteboard.changeCount
-            }
+        // A copy that arrived while the app is open goes to the pasteboard at once, unless
+        // the user's own newer copy waits for the Paste button.
+        if phase == .home, !syncing, !pasteOffer, !(c is DemoCore) {
+            await writer.writeIfNew(core: c, pasteboard: pasteboard, seen: seen)
         }
         while let e = await c.nextEvent() {
             if e.event == "activity" || e.event == "status" { tickerFromStatus() }
@@ -169,9 +235,10 @@ final class AppModel: ObservableObject {
 
     /// The sync moment (H3): the newest copy moves one way.
     func syncNow() async {
-        guard let c = core, !(c is DemoCore) else { return }
-        let r = await SyncOnOpen.run(core: c, pasteboard: pasteboard, seen: seen)
-        if let h = try? await c.held() { writtenSeq = max(writtenSeq, h.seq) }
+        guard let c = core, !(c is DemoCore), !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        let r = await SyncOnOpen.run(core: c, pasteboard: pasteboard, seen: seen, writer: writer)
         pasteOffer = r == .needsPaste
         switch r {
         case .noComputer:
@@ -186,12 +253,19 @@ final class AppModel: ObservableObject {
 
     // MARK: - Actions
 
+    /// "Not now" on the Paste card: the group's copy may take the pasteboard again.
+    func dismissPaste() {
+        pasteOffer = false
+        seen.value = pasteboard.changeCount
+        Task { await refresh() }
+    }
+
     /// The system Paste button gave us the copy.
     func pasted(text: String?, png: Data?) async {
         guard let c = core else { return }
         pasteOffer = false
         let r = await SyncOnOpen.sharePasted(core: c, pasteboard: pasteboard, seen: seen,
-                                             text: text, png: png)
+                                             writer: writer, text: text, png: png)
         if r == .noComputer { attention = .noComputer }
         await refresh()
     }
