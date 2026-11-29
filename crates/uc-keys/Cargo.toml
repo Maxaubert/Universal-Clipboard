@@ -21,6 +21,9 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = { version = "3.7", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 

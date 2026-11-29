@@ -53,6 +53,22 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb sway wl-clipboard xclip libdbus-1-dev pkg-config
       - run: sh crates/uc-clip-linux/live/run.sh
 
+  # iPhone and iPad core (docs/plan/2026-11-28-ios-ipad.md): clippy for iOS, the XCFramework
+  # and Swift bindings, and the Swift smoke test (bindings pair with a desktop agent, loopback).
+  ios-core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          components: clippy
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p uc-mobile -p uc-keys --target aarch64-apple-ios -- -D warnings
+      - run: sh apps/ios/build-rust.sh debug
+      - run: sh crates/uc-mobile/swift-smoke/run.sh
+
   # Installers on all three OS, unsigned, with install and uninstall tests on the runners.
   package:
     uses: ./.github/workflows/package.yml

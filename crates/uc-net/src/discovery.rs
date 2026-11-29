@@ -93,6 +93,59 @@ impl Discovery for NoDiscovery {
     }
 }
 
+/// Discovery fed from outside (iPhone and iPad): the app browses with the OS (`NWBrowser`,
+/// which needs no multicast entitlement) and hands each resolved service over with
+/// [`BridgeDiscovery::found`]. It never advertises: a phone only dials (it is never an
+/// inviter, and full members find it through its own dials and gossip).
+#[derive(Default)]
+pub struct BridgeDiscovery {
+    sync: Mutex<Vec<Found>>,
+    pair: Mutex<Vec<Found>>,
+}
+
+/// At most this many unread services are kept per kind (a busy network cannot grow it).
+const BRIDGE_MAX: usize = 64;
+
+impl BridgeDiscovery {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A service the app resolved. `pairing`: `_uclip-pair._udp`, else `_uclip._udp`.
+    pub fn found(&self, pairing: bool, f: Found) {
+        let q = if pairing { &self.pair } else { &self.sync };
+        if let Ok(mut q) = q.lock() {
+            q.retain(|o| o.instance != f.instance);
+            if q.len() >= BRIDGE_MAX {
+                q.remove(0);
+            }
+            q.push(f);
+        }
+    }
+}
+
+impl Discovery for BridgeDiscovery {
+    fn set_interfaces(&self, _: &[Interface]) -> Result<(), DiscoveryError> {
+        Ok(())
+    }
+    fn advertise(&self, _: &str, _: u16, _: &[IpAddr]) -> Result<(), DiscoveryError> {
+        Ok(())
+    }
+    fn withdraw(&self) {}
+    fn poll(&self) -> Vec<Found> {
+        self.sync
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+    fn poll_pair(&self) -> Vec<Found> {
+        self.pair
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+}
+
 /// The desktop implementation on the `mdns-sd` crate.
 pub struct MdnsSd {
     daemon: mdns_sd::ServiceDaemon,
@@ -427,6 +480,41 @@ impl Discovery for FakeMdns {
                 port: *p,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+
+    fn f(i: &str) -> Found {
+        Found {
+            instance: i.into(),
+            addrs: vec!["192.168.1.5".parse().unwrap()],
+            port: 47400,
+        }
+    }
+
+    #[test]
+    fn bridge_keeps_kinds_apart_and_drains() {
+        let b = BridgeDiscovery::new();
+        b.found(false, f("a"));
+        b.found(true, f("p"));
+        b.found(false, f("a"));
+        assert_eq!(b.poll().len(), 1, "same instance kept once");
+        assert!(b.poll().is_empty(), "drained");
+        assert_eq!(b.poll_pair()[0].instance, "p");
+    }
+
+    #[test]
+    fn bridge_is_bounded() {
+        let b = BridgeDiscovery::new();
+        for i in 0..200 {
+            b.found(false, f(&format!("i{i}")));
+        }
+        let got = b.poll();
+        assert_eq!(got.len(), BRIDGE_MAX);
+        assert_eq!(got.last().unwrap().instance, "i199");
     }
 }
 

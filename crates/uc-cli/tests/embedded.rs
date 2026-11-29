@@ -31,14 +31,8 @@ fn phone(tag: &str) -> Phone {
     ] {
         profile.test_vars.insert(k.into(), v);
     }
-    let core = Embedded::start(
-        profile.clone(),
-        Embed {
-            device_type: 4,
-            name: "Test iPhone".into(),
-        },
-    )
-    .expect("embedded core starts");
+    let core = Embedded::start(profile.clone(), Embed::new(4, "Test iPhone"))
+        .expect("embedded core starts");
     Phone {
         core,
         profile,
@@ -225,13 +219,7 @@ fn phone_says_no_computer_is_on() {
 #[test]
 fn one_core_per_state_folder() {
     let p = phone("lock");
-    let second = Embedded::start(
-        p.profile.clone(),
-        Embed {
-            device_type: 5,
-            name: "Test iPad".into(),
-        },
-    );
+    let second = Embedded::start(p.profile.clone(), Embed::new(5, "Test iPad"));
     assert_eq!(
         second.err().map(|e| e.0).as_deref(),
         Some("already running")
