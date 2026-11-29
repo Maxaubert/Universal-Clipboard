@@ -32,5 +32,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
 	</dict>
+	<key>S5StateDir</key>
+	<string>$(SRCROOT)/../run/e</string>
 </dict>
 </plist>

@@ -40,6 +40,7 @@ targets:
       path: ShareExt/Info.plist
       properties:
         CFBundleDisplayName: Universal Clipboard S5
+        S5StateDir: $(SRCROOT)/../run/e
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController

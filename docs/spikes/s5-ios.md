@@ -19,6 +19,13 @@ public. The numbers below come from that output.
   app. It runs the agent on its own thread with a test profile, and talks to it through its
   IPC. This is not the design for the real app (see "What changes for M12"). It was the fastest
   way to prove that the transport, pairing, membership and sync work inside an iOS process.
+- The extension's container path is too long for the agent's socket too, so the spike gives it
+  a short folder at build time (`S5StateDir` in its Info.plist) and loopback.
+  **A first measurement was wrong** (found by the PR review): with the long path the agent
+  stopped at the socket bind, and the extension only timed a thread start. The numbers below
+  are from the fixed run, which checks that the core answers.
+- Uninstall the app before a new UI test run when bundle IDs change. Otherwise the Share sheet
+  keeps the old extension too, and the test may tap the stale one.
 - Peer: a `uc-agent` on the Mac with a test profile, fake clipboard, file key store and
   `UCLIP_TEST_LOOPBACK=127.0.0.1`. The Simulator agent also used loopback. Loopback needs no
   Local Network permission and no firewall rule, so no macOS prompt could appear.
@@ -36,8 +43,8 @@ public. The numbers below come from that output.
 | Keychain in the Simulator | Works through `keyring` (no access group). The file key store also works. |
 | Named `UIPasteboard` write and read | Works. The general pasteboard was never touched. |
 | App memory (`phys_footprint`, Swift debug build) | 19.1 MB before start, 20.6 MB when ready, 26.5 MB after pairing and a sync. So the core adds about 7.5 MB. |
-| Share Extension: start | 5 ms to start the core. The UI test opens the Share sheet in the host app and taps the entry (`ios/UITests/ShareTests.swift`). |
-| Share Extension: memory | 14.3 MB before start, 16.0 MB after start, 25.7 MB after 1 s with the network up. The target was 60 MB. The extension limit is about 120 MB. |
+| Share Extension: start | 24 ms from `start` to the first IPC answer of the running core (loopback, one socket bound, `state.json` and keys written). The UI test opens the Share sheet in the host app and taps the entry (`ios/UITests/ShareTests.swift`). |
+| Share Extension: memory | 15.9 MB before start, 18.0 MB when the core answers, 21.4 MB 1 s later. The target was 60 MB. The extension limit is about 120 MB. |
 | Name in the Share sheet | The **containing app's** display name ("UC S5"), not the extension's `CFBundleDisplayName`. This matches plan 2.6 ("with the app's own name"). |
 | Size (device, release) | App binary 10.7 MB, extension binary 10.7 MB. The Rust code is linked twice. |
 
