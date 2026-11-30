@@ -72,6 +72,25 @@ Plan: `docs/plan/2026-11-28-ios-ipad.md`. Spike: `docs/spikes/s5-ios.md`. The co
 - Device logos are the mockups' SVG paths as vector PDFs in `Resources/Assets.xcassets`; the app
   icon is the Paper Layers tile full bleed (`Resources/AppIcon.svg`).
 
+## Installing on a real device (2026-11-30)
+
+- Signing: team `WV7BY8CUM8` (Apple Development certificate on the Mac mini). Build:
+  `xcodebuild -project UniversalClipboard.xcodeproj -scheme UniversalClipboard -configuration Release
+  -destination 'id=<UDID>' -derivedDataPath build/device DEVELOPMENT_TEAM=WV7BY8CUM8
+  -allowProvisioningUpdates build`, then `xcrun devicectl device install app --device <UDID> <.app>`.
+  Find the UDID with `xcrun devicectl list devices` (Max's iPad Air 13-inch M3 is paired).
+- **The App Group is not registered yet.** `xcodebuild -allowProvisioningUpdates` registers the
+  app IDs but does not add an App Group to them, so the profiles lack
+  `com.apple.security.application-groups` and signing fails. Until `group.com.universalclipboard`
+  exists in the developer account (developer.apple.com, Identifiers, App Groups, then enabled on
+  `com.universalclipboard.ios` and `.ios.share`; or once in Xcode, Signing & Capabilities),
+  install with an entitlements file that has only `keychain-access-groups`
+  (`CODE_SIGN_ENTITLEMENTS=<file>`). The app then uses its own folder (`AppEnv` falls back), so
+  the Share Extension cannot see the pairing ("Open Universal Clipboard first to add your
+  computers"). The app itself works fully. Keychain sharing needs no extra capability.
+- iOS needs Developer Mode on the device for a development-signed app (Settings, Privacy &
+  Security, Developer Mode).
+
 ## Tests
 
 - `cargo test -p uc-mobile`: start, calls, error codes, the lock, address parsing.
