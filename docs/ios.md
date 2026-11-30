@@ -89,7 +89,12 @@ Plan: `docs/plan/2026-11-28-ios-ipad.md`. Spike: `docs/spikes/s5-ios.md`. The co
   the Share Extension cannot see the pairing ("Open Universal Clipboard first to add your
   computers"). The app itself works fully. Keychain sharing needs no extra capability.
 - iOS needs Developer Mode on the device for a development-signed app (Settings, Privacy &
-  Security, Developer Mode).
+  Security, Developer Mode; then Restart, unlock, Turn On). The menu item shows only after a Mac
+  tried to install on the unlocked, trusted phone. A locked phone drops the connection
+  ("disconnected immediately after connecting").
+- Each device must be in the profile: build with that device as `-destination` and add
+  `-allowProvisioningDeviceRegistration`. Else the install fails with "its integrity could not
+  be verified". Done for Max's iPhone 16 Plus and iPad Air (2026-11-30).
 
 ## Tests
 
