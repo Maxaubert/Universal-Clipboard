@@ -20,6 +20,9 @@ pub const HUNG_AFTER: Duration = Duration::from_secs(30);
 /// A copy started by the watchdog that hangs again this soon is not restarted again (no
 /// restart loop): it aborts, which leaves a crash report.
 pub const MIN_RUN_BEFORE_RESTART: Duration = Duration::from_secs(120);
+/// An "alive" line this often, so the log shows the process was running and logging
+/// (2026-11-30: a process logged nothing after its start, though it answered clicks).
+pub const ALIVE_EVERY: Duration = Duration::from_secs(3600);
 /// The argument a restarted copy gets, so it waits for the old one to go first.
 pub const RESTARTED_ARG: &str = "--restarted";
 
@@ -77,8 +80,13 @@ pub fn start(app: &AppHandle, restarted: bool) {
     let _ = std::thread::Builder::new()
         .name("ui-watchdog".into())
         .spawn(move || {
+            let mut alive_at = Instant::now();
             loop {
                 std::thread::sleep(PING_EVERY);
+                if alive_at.elapsed() >= ALIVE_EVERY {
+                    alive_at = Instant::now();
+                    tracing::info!(up_h = started.elapsed().as_secs() / 3600, "alive");
+                }
                 let l = last.clone();
                 if let Err(e) = app.run_on_main_thread(move || l.store(now_ms(), Ordering::SeqCst))
                 {

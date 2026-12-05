@@ -274,6 +274,8 @@ pub struct Tray {
     /// The panel was told to close and its `Destroyed` event has not come yet. It is never
     /// destroyed twice, and no new panel is built over it.
     panel_closing: AtomicBool,
+    /// Counts closes, so a late 2 s fallback only clears the close that started it.
+    close_seq: AtomicU64,
     /// The screen the next window should open on (read by the page via `launch_route`).
     pub pending_route: Mutex<Option<String>>,
     #[cfg(target_os = "linux")]
@@ -508,6 +510,18 @@ fn build_panel(app: &AppHandle, retry: bool) {
         tracing::warn!(retry, "panel stuck: no panel_ready within 3 s, removing it");
         close_panel(&app);
         if retry {
+            // Build again only when the old panel is really gone (destroy is queued, and the
+            // label stays until its Destroyed event).
+            for _ in 0..30 {
+                if app.get_webview_window(PANEL).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if app.get_webview_window(PANEL).is_some() {
+                tracing::warn!("stuck panel still listed after 3 s: not built again");
+                return;
+            }
             build_panel(&app, false);
         }
     });
@@ -521,6 +535,7 @@ pub fn close_panel(app: &AppHandle) {
     }
     if let Some(w) = app.get_webview_window(PANEL) {
         t.panel_closing.store(true, Ordering::SeqCst);
+        let close = t.close_seq.fetch_add(1, Ordering::SeqCst) + 1;
         // Its stuck-panel check must not act on a panel we close on purpose.
         t.panel_gen.fetch_add(1, Ordering::SeqCst);
         *t.last_close.lock().unwrap() = Some(Instant::now());
@@ -536,7 +551,10 @@ pub fn close_panel(app: &AppHandle) {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let t = tray(&app);
-            if t.panel_closing.swap(false, Ordering::SeqCst) {
+            // Only this close: a later close keeps its own mark.
+            if t.close_seq.load(Ordering::SeqCst) == close
+                && t.panel_closing.swap(false, Ordering::SeqCst)
+            {
                 tracing::warn!(
                     still_listed = app.get_webview_window(PANEL).is_some(),
                     "panel destroy not confirmed within 2 s"

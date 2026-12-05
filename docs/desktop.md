@@ -178,5 +178,9 @@ or a VM).
   `panel_closing` (until the panel's `Destroyed` event, at most 2 s) stops a second destroy and
   a new panel over the old one; `close_panel` hides before it destroys; `tray_open` (called from
   the panel's own page) answers first and closes the panel 30 ms later; the window rebuild waits
-  until the old window is gone (else it shows it). `ui.log` now also records `panel destroyed`
-  and `window destroyed`.
+  until the old window is gone (else it shows it); so does the stuck-panel rebuild; the 2 s
+  fallback clears only the close that started it. `ui.log` now also records `panel destroyed`,
+  `window destroyed` and an hourly `alive` line.
+- Open (2026-12-05): the first PR 57 build on the Mac mini answered clicks for 5 days but wrote
+  nothing to `ui.log` after its start lines (file open, same inode, no rotation). Not explained
+  yet; the `alive` line shows whether logging stops over time.
