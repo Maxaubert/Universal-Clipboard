@@ -266,8 +266,16 @@ pub struct Tray {
     /// The panel is on screen. Until then a lost focus is ignored: on Windows the new, still
     /// hidden window gets the focus and loses it at once, which closed it before it showed.
     panel_up: AtomicBool,
-    /// Counts built panels, so a late stuck-panel check leaves a newer panel alone.
+    /// Counts built panels, so a late stuck-panel check leaves a newer panel alone. Closing
+    /// the panel counts too, so its check does nothing (2026-11-30: the check fired 0.1 s
+    /// after "Open settings" closed the panel, destroyed it a second time and left the
+    /// window list out of step with macOS: no window opened until a restart).
     panel_gen: AtomicU64,
+    /// The panel was told to close and its `Destroyed` event has not come yet. It is never
+    /// destroyed twice, and no new panel is built over it.
+    panel_closing: AtomicBool,
+    /// Counts closes, so a late 2 s fallback only clears the close that started it.
+    close_seq: AtomicU64,
     /// The screen the next window should open on (read by the page via `launch_route`).
     pub pending_route: Mutex<Option<String>>,
     #[cfg(target_os = "linux")]
@@ -421,6 +429,10 @@ fn on_icon_event(app: &AppHandle, e: TrayIconEvent) {
 }
 
 fn toggle_panel(app: &AppHandle) {
+    if tray(app).panel_closing.load(Ordering::SeqCst) {
+        tracing::info!("click while the panel is closing: ignored");
+        return;
+    }
     if app.get_webview_window(PANEL).is_some() {
         close_panel(app);
         return;
@@ -465,12 +477,17 @@ fn build_panel(app: &AppHandle, retry: bool) {
         Ok(w) => {
             tracing::info!(retry = !retry, "panel built");
             let app2 = app.clone();
-            w.on_window_event(move |e| {
-                if let tauri::WindowEvent::Focused(false) = e
-                    && tray(&app2).panel_up.load(Ordering::SeqCst)
+            w.on_window_event(move |e| match e {
+                tauri::WindowEvent::Focused(false)
+                    if tray(&app2).panel_up.load(Ordering::SeqCst) =>
                 {
                     close_panel(&app2);
                 }
+                tauri::WindowEvent::Destroyed => {
+                    tray(&app2).panel_closing.store(false, Ordering::SeqCst);
+                    tracing::info!("panel destroyed");
+                }
+                _ => {}
             });
         }
         Err(e) => {
@@ -482,9 +499,10 @@ fn build_panel(app: &AppHandle, retry: bool) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(PANEL_READY_WITHIN).await;
         let t = tray(&app);
-        // Still this panel (not closed and built again) and never shown.
+        // Still this panel (not closed, not built again) and never shown.
         if t.panel_gen.load(Ordering::SeqCst) != generation
             || t.panel_up.load(Ordering::SeqCst)
+            || t.panel_closing.load(Ordering::SeqCst)
             || app.get_webview_window(PANEL).is_none()
         {
             return;
@@ -492,18 +510,57 @@ fn build_panel(app: &AppHandle, retry: bool) {
         tracing::warn!(retry, "panel stuck: no panel_ready within 3 s, removing it");
         close_panel(&app);
         if retry {
+            // Build again only when the old panel is really gone (destroy is queued, and the
+            // label stays until its Destroyed event).
+            for _ in 0..30 {
+                if app.get_webview_window(PANEL).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if app.get_webview_window(PANEL).is_some() {
+                tracing::warn!("stuck panel still listed after 3 s: not built again");
+                return;
+            }
             build_panel(&app, false);
         }
     });
 }
 
-/// Close the panel if it is open.
+/// Close the panel if it is open: hide it at once, then destroy it (once).
 pub fn close_panel(app: &AppHandle) {
+    let t = tray(app);
+    if t.panel_closing.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(w) = app.get_webview_window(PANEL) {
-        *tray(app).last_close.lock().unwrap() = Some(Instant::now());
-        tray(app).panel_up.store(false, Ordering::SeqCst);
+        t.panel_closing.store(true, Ordering::SeqCst);
+        let close = t.close_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        // Its stuck-panel check must not act on a panel we close on purpose.
+        t.panel_gen.fetch_add(1, Ordering::SeqCst);
+        *t.last_close.lock().unwrap() = Some(Instant::now());
+        t.panel_up.store(false, Ordering::SeqCst);
         tracing::debug!("panel closed");
-        let _ = w.destroy();
+        let _ = w.hide();
+        if let Err(e) = w.destroy() {
+            tracing::warn!(error = %e, "panel not destroyed");
+            t.panel_closing.store(false, Ordering::SeqCst);
+        }
+        // If the Destroyed event never comes, do not block the panel for ever.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let t = tray(&app);
+            // Only this close: a later close keeps its own mark.
+            if t.close_seq.load(Ordering::SeqCst) == close
+                && t.panel_closing.swap(false, Ordering::SeqCst)
+            {
+                tracing::warn!(
+                    still_listed = app.get_webview_window(PANEL).is_some(),
+                    "panel destroy not confirmed within 2 s"
+                );
+            }
+        });
     }
 }
 
@@ -630,8 +687,14 @@ pub async fn tray_copy(app: AppHandle, folder: bool) -> Result<(), crate::Failur
 /// Open the window, on a screen: `settings`, `vpn` or none (Home).
 #[tauri::command]
 pub async fn tray_open(app: AppHandle, route: Option<String>) {
-    close_panel(&app);
-    open_window(&app, route);
+    // Called from the panel's own page: answer it first, then hide and remove the panel and
+    // open the window, so the panel is not destroyed in the middle of its own call.
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        close_panel(&app2);
+        open_window(&app2, route);
+    });
 }
 
 /// Quit: stop the agent (without starting one) and end this process. Sync stays off until the
@@ -695,6 +758,11 @@ fn build_main(app: &AppHandle) -> bool {
     };
     match b.build() {
         Ok(w) => {
+            w.on_window_event(|e| {
+                if let tauri::WindowEvent::Destroyed = e {
+                    tracing::info!("window destroyed");
+                }
+            });
             let _ = w.show();
             let _ = w.set_focus();
             tracing::info!("window built");
@@ -748,7 +816,21 @@ fn check_main_shown(app: &AppHandle) {
             "window not on screen after opening: building it again"
         );
         let _ = w.destroy();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Build again only when the old window is really gone ("a webview with label `main`
+        // already exists" otherwise, 2026-11-30).
+        for _ in 0..30 {
+            if app.get_webview_window("main").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            tracing::warn!("old window still listed after 3 s: showing it instead");
+            let _ = w.center();
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
         if build_main(&app) {
             let _ = app.get_webview_window("main").map(|w| w.center());
         }
