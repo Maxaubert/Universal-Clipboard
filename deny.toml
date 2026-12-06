@@ -3,7 +3,17 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+  # curve25519-dalek 4.1.3 (via spake2 0.4 and ed25519-dalek 2): the AVX-512 backend bug. 4.x
+  # selects that backend only when built with a nightly compiler on an AVX-512 CPU; we build
+  # with stable Rust (rust-toolchain.toml 1.99.0, CI and releases), which uses the safe backends.
+  # The fix (5.1.0) needs spake2 to move to dalek 5. Recheck when it does. (2026-12-06)
+  { id = "RUSTSEC-2026-0620", reason = "stable toolchain only: the AVX-512 backend is nightly-only in 4.x" },
+  # basic-toml (unmaintained, no known bug) comes only through uniffi_bindgen -> askama, the
+  # Swift binding generator behind uc-mobile's `bindgen` feature. It runs at build time and
+  # never ships in an app. Recheck on the next uniffi update. (2026-12-06)
+  { id = "RUSTSEC-2026-0374", reason = "build-time binding generator only (uc-mobile bindgen feature)" },
+]
 
 [licenses]
 version = 2
