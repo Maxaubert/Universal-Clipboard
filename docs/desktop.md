@@ -166,3 +166,21 @@ or a VM).
   screen 3 s after opening is rebuilt once; a main thread that does not answer for 30 s makes the
   process start a fresh `--tray --restarted` copy and exit (a restarted copy that hangs again within
   2 min aborts instead, leaving a crash report).
+- **The cause, found 2026-11-30 from `ui.log`** (Mac mini, 0.3.1): the panel's stuck check (3 s
+  after it is built) fired 0.1 s after "Open settings" had started to close it. It took the
+  half-closed panel for stuck, destroyed it a second time and tried to rebuild it ("a webview
+  with label `panel` already exists"). After that Tauri still listed the panel and the main
+  window, but macOS had neither: the main window was "built" with size 0 x 0, every icon click
+  saw `panel_open=true`, and nothing opened until the process restarted. It depends on clicking
+  "Open settings" close to 3 s after opening the panel, so it looked random. The main thread
+  was idle (`sample`), not hung, so the watchdog did not help.
+- Fix: closing the panel on purpose counts as a new generation, so its stuck check does nothing;
+  `panel_closing` (until the panel's `Destroyed` event, at most 2 s) stops a second destroy and
+  a new panel over the old one; `close_panel` hides before it destroys; `tray_open` (called from
+  the panel's own page) answers first and closes the panel 30 ms later; the window rebuild waits
+  until the old window is gone (else it shows it); so does the stuck-panel rebuild; the 2 s
+  fallback clears only the close that started it. `ui.log` now also records `panel destroyed`,
+  `window destroyed` and an hourly `alive` line.
+- Open (2026-12-05): the first PR 57 build on the Mac mini answered clicks for 5 days but wrote
+  nothing to `ui.log` after its start lines (file open, same inode, no rotation). Not explained
+  yet; the `alive` line shows whether logging stops over time.
