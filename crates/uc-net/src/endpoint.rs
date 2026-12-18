@@ -73,7 +73,8 @@ pub struct Conn {
 /// Why a bind failed.
 #[derive(Debug)]
 pub enum BindError {
-    /// The fixed port is taken on one of the addresses.
+    /// The fixed port is taken on one of the addresses, or reserved by the OS (Windows
+    /// excluded port ranges answer `PermissionDenied`).
     PortInUse(u16),
     /// Another I/O error.
     Io(std::io::Error),
@@ -84,7 +85,7 @@ pub enum BindError {
 impl std::fmt::Display for BindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BindError::PortInUse(p) => write!(f, "UDP port {p} is in use"),
+            BindError::PortInUse(p) => write!(f, "UDP port {p} is in use or reserved"),
             BindError::Io(e) => write!(f, "bind failed: {e}"),
             BindError::Tls(e) => e.fmt(f),
         }
@@ -333,6 +334,13 @@ impl LanEndpoint {
         let (sock, tie) = match binder.bind(iface, local) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(BindError::PortInUse(self.port()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && self.port() != 0 => {
+                // Windows reserves port ranges for Hyper-V and WSL (WinNAT) at boot, and a
+                // bind inside one fails with WSAEACCES (10013). The stored port can land in
+                // such a range after a reboot: treat it like a taken port and move.
+                tracing::warn!(%local, error = %e, "port is reserved or blocked, moving to another");
                 return Err(BindError::PortInUse(self.port()));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {

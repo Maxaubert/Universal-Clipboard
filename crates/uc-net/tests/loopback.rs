@@ -318,6 +318,42 @@ async fn address_change_reconnects_quickly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vpn_not_blamed_while_another_device_is_linked() {
+    // 2026-12-18: the Mac (Mullvad up, Local network sharing on) was linked to the PC, and
+    // still blamed its VPN for a sleeping MacBook.
+    let lan = FakeLan::new();
+    let mut a = Node::start(1, &ip(1), 0, &lan);
+    let mut b = Node::start(2, &ip(2), 0, &lan);
+    let mut c = Node::start(3, &ip(3), 0, &lan);
+    for n in [&a, &b, &c] {
+        n.join(&[1, 2, 3]);
+    }
+    a.ifaces.lock().unwrap().push(vpn_iface());
+    until(&mut [&mut a, &mut b, &mut c], T, |n| {
+        n[0].links.contains_key(&id(2)) && n[0].links.contains_key(&id(3))
+    })
+    .await
+    .expect("up");
+    // C sleeps; B stays linked to A: C is away, not blocked by A's VPN.
+    c.net.shutdown();
+    drop(c);
+    until(&mut [&mut a, &mut b], T, |n| {
+        n[0].paths.get(&id(3)) == Some(&PathState::NoPath(NoPath::Unreachable))
+    })
+    .await
+    .expect("C unreachable, VPN not blamed");
+    assert_eq!(a.paths[&id(3)].attention(), None);
+    // B goes too: nothing proves the VPN lets the LAN through any more.
+    b.net.shutdown();
+    drop(b);
+    until(&mut [&mut a], T, |n| {
+        n[0].paths.get(&id(3)) == Some(&PathState::NoPath(NoPath::VpnBlocksLan))
+    })
+    .await
+    .expect("VPN rule fires without other links");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn path_states_and_the_vpn_rule() {
     let lan = FakeLan::new();
     let mut a = Node::start(1, &ip(1), 0, &lan);
@@ -422,6 +458,45 @@ async fn taken_port_gives_a_new_port() {
         .await
         .expect("port change reported");
     assert_ne!(a.port_changes[0], taken);
+    assert_eq!(a.net_port(), a.port_changes[0]);
+}
+
+/// A binder that refuses one port with `PermissionDenied`, like a Windows excluded port range
+/// (Hyper-V and WSL reserve ranges at boot; a bind inside one fails with WSAEACCES, 10013).
+struct ReservedPort(u16);
+
+impl uc_net::SocketBinder for ReservedPort {
+    fn bind(
+        &self,
+        iface: &uc_net::Interface,
+        local: SocketAddr,
+    ) -> std::io::Result<(std::net::UdpSocket, uc_net::Tie)> {
+        if local.port() == self.0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        uc_net::SocketBinder::bind(&AddressBinder, iface, local)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reserved_port_gives_a_new_port() {
+    // 2026-12-18: the PC stored port 64379, a reboot put 64343-64442 in the excluded range,
+    // and the network never started.
+    let reserved = 64379;
+    let lan = FakeLan::new();
+    let ifaces: Ifaces = std::sync::Arc::new(std::sync::Mutex::new(vec![lo(&ip(6), 8)]));
+    let mut a = Node::start_binder(
+        1,
+        reserved,
+        &lan,
+        ifaces,
+        |_| {},
+        std::sync::Arc::new(ReservedPort(reserved)),
+    );
+    until(&mut [&mut a], T, |n| !n[0].port_changes.is_empty())
+        .await
+        .expect("port change reported");
+    assert_ne!(a.port_changes[0], reserved);
     assert_eq!(a.net_port(), a.port_changes[0]);
 }
 

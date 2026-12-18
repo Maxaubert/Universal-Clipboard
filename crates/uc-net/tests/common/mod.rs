@@ -134,16 +134,22 @@ impl Node {
         ifaces: Ifaces,
         tweak: impl FnOnce(&mut NetConfig),
     ) -> Node {
+        Self::start_binder(n, port, lan, ifaces, tweak, Arc::new(AddressBinder))
+    }
+
+    pub fn start_binder(
+        n: u8,
+        port: u16,
+        lan: &FakeLan,
+        ifaces: Ifaces,
+        tweak: impl FnOnce(&mut NetConfig),
+        binder: Arc<dyn uc_net::SocketBinder>,
+    ) -> Node {
         let mdns = lan.node();
         let mut cfg = config(n, port, &ifaces);
         tweak(&mut cfg);
-        let net = Net::start(
-            cfg,
-            Arc::new(AddressBinder),
-            Arc::new(mdns.clone()),
-            uc_net::LanBook::new(),
-        )
-        .expect("start");
+        let net =
+            Net::start(cfg, binder, Arc::new(mdns.clone()), uc_net::LanBook::new()).expect("start");
         Node {
             n,
             net,
