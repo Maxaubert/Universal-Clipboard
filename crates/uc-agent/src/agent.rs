@@ -50,6 +50,8 @@ const SETTLE: Duration = Duration::from_millis(150);
 const READ_RETRIES: u32 = 4;
 /// Time given to queued frames before a link to a removed device closes.
 const FLUSH: Duration = Duration::from_millis(1000);
+/// How long to wait before starting the network again after it failed to start.
+const NET_RETRY: Duration = Duration::from_secs(30);
 
 /// Wall clock in ms.
 pub fn now_ms() -> u64 {
@@ -287,6 +289,8 @@ pub struct Core {
     poller: uc_clip_mac::poll::Poller,
     net: Option<Net>,
     net_error: Option<String>,
+    /// When to try starting the network again after it failed to start.
+    net_retry_at: Option<Instant>,
     /// The Windows inbound rule, checked at network start: `Some(false)` = missing, so the
     /// network runs outbound-only. `None` = this build needs no rule of ours.
     fw_rule: Option<bool>,
@@ -541,6 +545,7 @@ impl Core {
             poller: uc_clip_mac::poll::Poller::new(),
             net: None,
             net_error: None,
+            net_retry_at: None,
             fw_rule: None,
             disc: None,
             policy: Policy::default(),
@@ -721,6 +726,7 @@ impl Core {
 
     fn start_net(&mut self) {
         self.net = None;
+        self.net_retry_at = None;
         self.peers.clear();
         self.paths.clear();
         self.ifaces_seen = false;
@@ -810,8 +816,16 @@ impl Core {
                 self.push_membership_to_net();
             }
             Err(e) => {
-                tracing::error!(error = %e, "network did not start");
+                // Try again later instead of staying offline until a restart (2026-12-18: a
+                // failed bind left the PC with no network for 15 hours).
+                let wait = if fast {
+                    Duration::from_secs(2)
+                } else {
+                    NET_RETRY
+                };
+                tracing::error!(error = %e, retry_in = ?wait, "network did not start");
                 self.net_error = Some(e.to_string());
+                self.net_retry_at = Some(Instant::now() + wait);
             }
         }
     }
@@ -1060,6 +1074,11 @@ impl Core {
         if self.rotate_at.is_some_and(|t| t <= now) {
             self.rotate_at = None;
             self.maybe_rotate();
+        }
+        if self.net.is_none() && self.net_retry_at.is_some_and(|t| t <= now) {
+            tracing::info!("starting the network again");
+            self.start_net();
+            self.emit("status", json!({}));
         }
         if let Some((t, _, _)) = &self.leaving
             && *t <= now

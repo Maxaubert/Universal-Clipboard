@@ -1158,6 +1158,10 @@ impl Actor {
             let seen = self.seen_on_lan(&d);
             let peer_vpn = self.book.get(&d).is_some_and(|e| e.vpn_up);
             let local_vpn = self.vpn_up;
+            let other_link = self
+                .members
+                .iter()
+                .any(|(o, p)| *o != d && p.is_member() && p.link.is_some());
             let delay = self.cfg.path_delay;
             let Some(p) = self.members.get_mut(&d) else {
                 continue;
@@ -1167,6 +1171,7 @@ impl Actor {
                 seen_on_lan: seen,
                 local_vpn,
                 peer_vpn,
+                other_link,
             };
             let s = path::evaluate(inputs, now.saturating_duration_since(p.down_since), delay);
             if p.path != Some(s) {

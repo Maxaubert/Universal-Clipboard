@@ -7,6 +7,12 @@
 //! shows the peer as unreachable (asleep, off, a firewall or a guest network:
 //! [`NoPath::Unreachable`]). A peer that was never seen on this LAN is [`NoPath::NotFound`].
 //!
+//! Our own VPN is not blamed while a link to another device of ours is up: links are LAN
+//! only, so that link proves the VPN lets the LAN through, and the peer is asleep or off
+//! ([`NoPath::Unreachable`]). 2026-12-18: a sleeping MacBook made the Mac say "Turn on Local
+//! network sharing" while Mullvad had it on and the PC was linked over the LAN. A VPN that
+//! blocks the LAN (a kill switch) blocks every link, so the rule still fires there.
+//!
 //! "Seen on this LAN before" means: a connection to it worked once, and one of its remembered
 //! addresses is on-link for one of our physical interfaces now.
 
@@ -68,6 +74,9 @@ pub struct Inputs {
     pub local_vpn: bool,
     /// The peer said a VPN was up there.
     pub peer_vpn: bool,
+    /// A link to another of our devices is up now (links are LAN only): our VPN lets the LAN
+    /// through.
+    pub other_link: bool,
 }
 
 /// The rule, as a pure function of the inputs and the time without a connection.
@@ -76,7 +85,7 @@ pub fn evaluate(i: Inputs, down_for: Duration, delay: Duration) -> PathState {
         PathState::Lan
     } else if down_for < delay {
         PathState::Connecting
-    } else if i.seen_on_lan && (i.local_vpn || i.peer_vpn) {
+    } else if i.seen_on_lan && ((i.local_vpn && !i.other_link) || i.peer_vpn) {
         PathState::NoPath(NoPath::VpnBlocksLan)
     } else if i.seen_on_lan {
         PathState::NoPath(NoPath::Unreachable)
@@ -97,7 +106,41 @@ mod tests {
             seen_on_lan: seen,
             local_vpn: lv,
             peer_vpn: pv,
+            other_link: false,
         }
+    }
+
+    #[test]
+    fn our_vpn_is_not_blamed_while_another_device_is_linked() {
+        let long = D + Duration::from_secs(1);
+        // Our VPN is up, but another device is linked over the LAN: this one is just away.
+        let away = Inputs {
+            other_link: true,
+            ..i(false, true, true, false)
+        };
+        assert_eq!(
+            evaluate(away, long, D),
+            PathState::NoPath(NoPath::Unreachable)
+        );
+        assert_eq!(evaluate(away, long, D).attention(), None);
+        // That link says nothing about the peer's VPN.
+        let peer_vpn = Inputs {
+            other_link: true,
+            ..i(false, true, false, true)
+        };
+        assert_eq!(
+            evaluate(peer_vpn, long, D),
+            PathState::NoPath(NoPath::VpnBlocksLan)
+        );
+        // Never seen here stays not found.
+        let not_found = Inputs {
+            other_link: true,
+            ..i(false, false, true, false)
+        };
+        assert_eq!(
+            evaluate(not_found, long, D),
+            PathState::NoPath(NoPath::NotFound)
+        );
     }
 
     #[test]
